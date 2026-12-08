@@ -1,0 +1,130 @@
+name: Start throwaway DSW
+description: >-
+  Start DSW from ds-wizard/dsw-deployment-example (server, docworker, postgres, garage),
+  create the S3 buckets, log in as the seed admin and export DSW_API_URL / DSW_API_KEY.
+
+inputs:
+  dsw-version:
+    description: Tag of the wizard-server and document-worker images.
+    default: '5.1'
+  deployment-ref:
+    description: Ref of ds-wizard/dsw-deployment-example.
+    default: ba6232390394fe160f8270745a4ee4872e3fca9e
+  path:
+    description: Workspace-relative directory to check the deployment out into.
+    default: .dsw-deployment
+  admin-email:
+    description: Seed admin e-mail.
+    default: albert.einstein@example.com
+  admin-password:
+    description: Seed admin password.
+    default: password
+  timeout:
+    description: Seconds to wait for the API to come up.
+    default: '300'
+
+outputs:
+  api-url:
+    description: DSW API base URL.
+    value: ${{ steps.login.outputs.api-url }}
+  token:
+    description: DSW API token (masked).
+    value: ${{ steps.login.outputs.token }}
+  compose-dir:
+    description: Absolute path of the docker compose project (for logs; also exported as DSW_COMPOSE_DIR).
+    value: ${{ steps.setup.outputs.compose-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check out dsw-deployment-example
+      uses: actions/checkout@v4
+      with:
+        repository: ds-wizard/dsw-deployment-example
+        ref: ${{ inputs.deployment-ref }}
+        path: ${{ inputs.path }}
+
+    - name: Configure deployment
+      id: setup
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        DSW_VERSION: ${{ inputs.dsw-version }}
+        OVERRIDE: ${{ github.action_path }}/docker-compose.ci.yml
+      run: |
+        set -euo pipefail
+        cp example.env .env
+        sed -i "s/^DSW_VERSION=.*/DSW_VERSION=${DSW_VERSION}/" .env
+        grep -q "^DSW_VERSION=${DSW_VERSION}\$" .env
+        # Every later "docker compose" call (incl. create-bucket.sh) picks these up.
+        {
+          echo "COMPOSE_FILE=$PWD/docker-compose.yml:$OVERRIDE"
+          echo "COMPOSE_PROJECT_NAME=dsw-ci"
+          echo "DSW_COMPOSE_DIR=$PWD"
+        } >> "$GITHUB_ENV"
+        echo "compose-dir=$PWD" >> "$GITHUB_OUTPUT"
+        # Presigned S3 URLs point at host.docker.internal:9000 (Garage published on the host).
+        grep -q 'host.docker.internal' /etc/hosts || echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
+
+    - name: Start containers
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        docker compose config --services
+        docker compose up -d --quiet-pull
+
+    - name: Create S3 buckets
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 20); do
+          if ./create-bucket.sh; then exit 0; fi
+          echo "Garage not ready yet (attempt $i), retrying..."
+          sleep 3
+        done
+        echo "::error::create-bucket.sh did not succeed"
+        exit 1
+
+    - name: Wait for DSW API and log in
+      id: login
+      shell: bash
+      env:
+        API_URL: http://localhost:3000/api
+        ADMIN_EMAIL: ${{ inputs.admin-email }}
+        ADMIN_PASSWORD: ${{ inputs.admin-password }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        deadline=$((SECONDS + TIMEOUT))
+        until body=$(curl -fsS "$API_URL/" 2>/dev/null); do
+          if (( SECONDS >= deadline )); then
+            echo "::error::DSW API did not come up within ${TIMEOUT}s"
+            exit 1
+          fi
+          sleep 5
+        done
+        echo "DSW API is up: $body"
+
+        payload=$(jq -n --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" '{email: $e, password: $p}')
+        token=""
+        for i in $(seq 1 12); do
+          token=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+            -d "$payload" "$API_URL/tokens" | jq -r '.token // empty') && [ -n "$token" ] && break
+          echo "Login not possible yet (attempt $i), retrying..."
+          sleep 5
+        done
+        if [ -z "$token" ]; then
+          echo "::error::Could not obtain a DSW API token from POST /api/tokens"
+          exit 1
+        fi
+        echo "::add-mask::$token"
+        {
+          echo "DSW_API_URL=$API_URL"
+          echo "DSW_API_KEY=$token"
+        } >> "$GITHUB_ENV"
+        {
+          echo "api-url=$API_URL"
+          echo "token=$token"
+        } >> "$GITHUB_OUTPUT"

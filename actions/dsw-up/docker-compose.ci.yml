@@ -1,0 +1,12 @@
+# CI override for ds-wizard/dsw-deployment-example: keep only what template
+# upload and bundle export need (server, docworker, postgres, garage).
+# Services assigned to a profile that is never enabled are not started.
+services:
+  client:
+    profiles: [disabled]
+  garage-ui:
+    profiles: [disabled]
+  plugin-proxy:
+    profiles: [disabled]
+  mailer:
+    profiles: [disabled]

@@ -1,0 +1,42 @@
+name: Import knowledge models into DSW
+description: >-
+  Import .km bundles from files, URLs and/or the DSW registry (allowedPackages of template.json)
+  into the DSW instance given by DSW_API_URL / DSW_API_KEY.
+
+inputs:
+  template-dir:
+    description: Template root (directory containing template.json).
+    default: .
+  base-dir:
+    description: Directory km-files are resolved against (the repository root).
+    default: .
+  km-files:
+    description: Newline-separated paths or globs of .km files, relative to base-dir.
+    default: ''
+  km-urls:
+    description: Newline-separated URLs of .km files.
+    default: ''
+  import-registry:
+    description: Import allowedPackages from the registry ('true'/'false').
+    default: 'true'
+  registry-url:
+    description: DSW registry API base URL.
+    default: https://api.registry.ds-wizard.org
+  registry-token:
+    description: DSW registry token; if empty, registry import is skipped with a warning.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Import knowledge models
+      shell: bash
+      working-directory: ${{ inputs.base-dir }}
+      env:
+        TEMPLATE_DIR: ${{ inputs.template-dir }}
+        KM_FILES: ${{ inputs.km-files }}
+        KM_URLS: ${{ inputs.km-urls }}
+        IMPORT_REGISTRY: ${{ inputs.import-registry }}
+        REGISTRY_URL: ${{ inputs.registry-url }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/import_km.py"

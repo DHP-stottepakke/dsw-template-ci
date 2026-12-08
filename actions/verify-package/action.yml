@@ -1,0 +1,87 @@
+name: Verify and package DSW template
+description: Install dsw-tdk, verify the template (failing on "The template is invalid!") and build its ZIP package.
+
+inputs:
+  template-dir:
+    description: Template root (directory containing template.json).
+    default: .
+  tdk-version:
+    description: dsw-tdk version.
+    default: 5.1.0
+  python-version:
+    description: Python version.
+    default: '3.12'
+
+outputs:
+  package:
+    description: Path to the built package, $RUNNER_TEMP/dist/<id>-<version>.zip.
+    value: ${{ steps.package.outputs.package }}
+  coordinates:
+    description: Template coordinates <id>:<version>.
+    value: ${{ steps.meta.outputs.coordinates }}
+  id:
+    description: Template id.
+    value: ${{ steps.meta.outputs.id }}
+  version:
+    description: Template version.
+    value: ${{ steps.meta.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install dsw-tdk
+      shell: bash
+      env:
+        TDK_VERSION: ${{ inputs.tdk-version }}
+      run: python -m pip install --disable-pip-version-check "dsw-tdk==${TDK_VERSION}"
+
+    - name: Read template metadata
+      id: meta
+      shell: bash
+      env:
+        TEMPLATE_DIR: ${{ inputs.template-dir }}
+      run: |
+        set -euo pipefail
+        python - <<'EOF' >> "$GITHUB_OUTPUT"
+        import json, os, pathlib
+        data = json.loads((pathlib.Path(os.environ['TEMPLATE_DIR']) / 'template.json').read_text())
+        tid, ver = data.get('id'), data.get('version')
+        if not tid or not ver:
+            raise SystemExit('::error::template.json needs "id" and "version" (metamodel 19+)')
+        print(f'id={tid}')
+        print(f'version={ver}')
+        print(f'coordinates={tid}:{ver}')
+        EOF
+
+    - name: Verify template
+      id: verify
+      shell: bash
+      env:
+        TEMPLATE_DIR: ${{ inputs.template-dir }}
+      run: |
+        set -euo pipefail
+        dsw-tdk --no-config --no-dot-env verify "$TEMPLATE_DIR" 2>&1 | tee "$RUNNER_TEMP/verify.log"
+        # dsw-tdk verify exits 0 even when the template is invalid
+        if grep -qF 'The template is invalid!' "$RUNNER_TEMP/verify.log"; then
+          echo "::error::dsw-tdk verify reported an invalid template"
+          exit 1
+        fi
+
+    - name: Package template
+      id: package
+      shell: bash
+      env:
+        TEMPLATE_DIR: ${{ inputs.template-dir }}
+        TEMPLATE_NAME: ${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}
+      run: |
+        set -euo pipefail
+        # Outside the template/repository so it can never be picked up by _tdk.files.
+        mkdir -p "$RUNNER_TEMP/dist"
+        out="$RUNNER_TEMP/dist/${TEMPLATE_NAME}.zip"
+        dsw-tdk --no-config --no-dot-env package "$TEMPLATE_DIR" -o "$out" --force
+        test -s "$out"
+        echo "package=$out" >> "$GITHUB_OUTPUT"

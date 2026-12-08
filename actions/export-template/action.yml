@@ -1,0 +1,39 @@
+name: Publish and export DSW template bundle
+description: >-
+  Release path: check the release tag against template.json, publish the draft in DSW
+  and download the exported bundle (.zip). Uses DSW_API_URL / DSW_API_KEY.
+
+inputs:
+  template-dir:
+    description: Template root (directory containing template.json).
+    default: .
+  package:
+    description: dsw-tdk package (.zip), used by the bundle-import fallback.
+    required: true
+  release-tag:
+    description: Release tag; must equal template.json version (optional leading 'v').
+    required: true
+  output-dir:
+    description: Directory to write <id>-<version>.zip into (default $RUNNER_TEMP/export).
+    default: ''
+
+outputs:
+  bundle:
+    description: Path to the exported bundle.
+    value: ${{ steps.export.outputs.bundle }}
+  template-uuid:
+    description: UUID of the released template in DSW.
+    value: ${{ steps.export.outputs.template-uuid }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish and export
+      id: export
+      shell: bash
+      env:
+        TEMPLATE_DIR: ${{ inputs.template-dir }}
+        PACKAGE: ${{ inputs.package }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: python3 -I "$GITHUB_ACTION_PATH/export_template.py"

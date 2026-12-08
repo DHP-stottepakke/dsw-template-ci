@@ -1,0 +1,75 @@
+name: Self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Full PR/push path against the fixture: verify, package, DSW up, put.
+  ci:
+    uses: ./.github/workflows/dsw-template.yml
+    with:
+      template-dir: tests/fixture-template
+      ci-ref: ${{ github.sha }}
+      ci-repository: ${{ github.repository }}
+
+  # Release path dry run: publish + bundle export, but no GitHub release upload.
+  # The tag must equal the fixture's template.json version.
+  release-dry-run:
+    uses: ./.github/workflows/dsw-template.yml
+    with:
+      template-dir: tests/fixture-template
+      ci-ref: ${{ github.sha }}
+      ci-repository: ${{ github.repository }}
+      release: true
+      release-tag: v1.0.0
+      upload-to-release: false
+      artifact-suffix: -release
+
+  # Negative test: an invalid template must fail the verify step.
+  verify-rejects-invalid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Break a copy of the fixture
+        run: |
+          set -euo pipefail
+          cp -r tests/fixture-template "$RUNNER_TEMP/broken-template"
+          jq '.version = "not-a-version" | .description = ""' tests/fixture-template/template.json \
+            > "$RUNNER_TEMP/broken-template/template.json"
+
+      - name: Verify broken template (expected to fail)
+        id: verify
+        continue-on-error: true
+        uses: ./actions/verify-package
+        with:
+          template-dir: ${{ runner.temp }}/broken-template
+
+      # Must fail *because verify rejected the template*, not for an unrelated
+      # reason such as a broken pip install: check the verify log as well.
+      - name: Assert verify rejected the template
+        env:
+          OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::verify-package accepted an invalid template (outcome: $OUTCOME)"
+            exit 1
+          fi
+          log="$RUNNER_TEMP/verify.log"
+          if [ ! -f "$log" ] || ! grep -qF 'The template is invalid!' "$log"; then
+            echo "::error::verify-package failed, but not in the verify step (no 'The template is invalid!' in $log)"
+            [ -f "$log" ] && cat "$log"
+            exit 1
+          fi
+          for field in version description; do
+            grep -qE "^ - ${field}:" "$log" || { echo "::error::expected a violation for '${field}'"; cat "$log"; exit 1; }
+          done
+          echo "verify-package rejected the invalid template as expected"

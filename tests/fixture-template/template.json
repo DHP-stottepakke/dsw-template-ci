@@ -1,0 +1,60 @@
+{
+  "id": "dhp.dsw-template-ci-fixture",
+  "version": "1.0.0",
+  "name": "DSW template CI fixture",
+  "description": "Minimal document template used by the dsw-template-ci self-test",
+  "license": "Apache-2.0",
+  "language": "en",
+  "metamodelVersion": "19.0",
+  "allowedPackages": [
+    {
+      "id": null,
+      "minVersion": null,
+      "maxVersion": null
+    }
+  ],
+  "formats": [
+    {
+      "uuid": "bde0a484-ba41-4cbf-84d2-c3642e9976b5",
+      "name": "HTML Document",
+      "icon": "far fa-file-code",
+      "steps": [
+        {
+          "name": "jinja",
+          "options": {
+            "template": "src/default.html.j2",
+            "content-type": "text/html",
+            "extension": "html"
+          }
+        }
+      ]
+    },
+    {
+      "uuid": "7f5b995b-4591-4060-882e-8c4c07495556",
+      "name": "PDF Document",
+      "icon": "far fa-file-pdf",
+      "steps": [
+        {
+          "name": "jinja",
+          "options": {
+            "template": "src/default.html.j2",
+            "content-type": "text/html",
+            "extension": "html"
+          }
+        },
+        {
+          "name": "weasyprint",
+          "options": {}
+        }
+      ]
+    }
+  ],
+  "_tdk": {
+    "version": "5.1.0",
+    "readmeFile": "README.md",
+    "files": [
+      "src/**/*",
+      "!**/.DS_Store"
+    ]
+  }
+}

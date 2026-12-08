@@ -1,0 +1,178 @@
+name: DSW template CI
+
+# Reusable workflow: verify a DSW document template, upload it into a
+# throwaway DSW instance and, on release, attach the exported bundle (.zip)
+# to the GitHub release. See README.md for usage.
+
+on:
+  workflow_call:
+    inputs:
+      template-dir:
+        description: Template root (directory containing template.json), relative to the repository root.
+        type: string
+        default: .
+      dsw-version:
+        description: Tag of the wizard-server and document-worker images.
+        type: string
+        default: '5.1'
+      tdk-version:
+        description: dsw-tdk version installed from PyPI.
+        type: string
+        default: 5.1.0
+      python-version:
+        description: Python version used for dsw-tdk.
+        type: string
+        default: '3.12'
+      deployment-ref:
+        description: Ref (commit/tag) of ds-wizard/dsw-deployment-example used to start DSW.
+        type: string
+        default: ba6232390394fe160f8270745a4ee4872e3fca9e
+      km-files:
+        description: Newline-separated repository-relative paths or globs of .km bundles to import.
+        type: string
+        default: ''
+      km-urls:
+        description: Newline-separated URLs of .km bundles to import.
+        type: string
+        default: ''
+      import-registry-kms:
+        description: Import the KMs listed in allowedPackages from the DSW registry (needs DSW_REGISTRY_TOKEN).
+        type: boolean
+        default: true
+      release:
+        description: Run the release path (publish, export bundle, upload to the GitHub release).
+        type: boolean
+        default: false
+      release-tag:
+        description: Release tag; defaults to github.event.release.tag_name.
+        type: string
+        default: ''
+      upload-to-release:
+        description: Upload the exported bundle to the GitHub release (false = workflow artifact only).
+        type: boolean
+        default: true
+      artifact-suffix:
+        description: Suffix for artifact names (needed when the workflow is called more than once per run).
+        type: string
+        default: ''
+      ci-ref:
+        description: Ref of dsw-template-ci whose actions are used. Keep in step with the ref this workflow is called at.
+        type: string
+        default: v1
+      ci-repository:
+        description: Repository the actions are checked out from (the self-test passes its own repository).
+        type: string
+        default: DHP-stottepakke/dsw-template-ci
+    secrets:
+      DSW_REGISTRY_TOKEN:
+        description: Token for the DSW registry (registry.ds-wizard.org); optional.
+        required: false
+
+jobs:
+  dsw:
+    name: dsw
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The caller repository is checked out into repo/, so the CI checkouts
+      # (.dsw-template-ci, .dsw-deployment) and scratch files never end up
+      # inside the template directory, whatever its _tdk.files patterns are.
+      REPO_DIR: ${{ github.workspace }}/repo
+      TEMPLATE_DIR: ${{ github.workspace }}/repo/${{ inputs.template-dir }}
+    steps:
+      - name: Check out template repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Check out dsw-template-ci actions
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.ci-repository }}
+          ref: ${{ inputs.ci-ref }}
+          path: .dsw-template-ci
+
+      - name: Verify and package template
+        id: package
+        uses: ./.dsw-template-ci/actions/verify-package
+        with:
+          template-dir: ${{ env.TEMPLATE_DIR }}
+          tdk-version: ${{ inputs.tdk-version }}
+          python-version: ${{ inputs.python-version }}
+
+      - name: Upload template package
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-package${{ inputs.artifact-suffix }}
+          path: ${{ steps.package.outputs.package }}
+          if-no-files-found: error
+
+      - name: Start DSW
+        uses: ./.dsw-template-ci/actions/dsw-up
+        with:
+          dsw-version: ${{ inputs.dsw-version }}
+          deployment-ref: ${{ inputs.deployment-ref }}
+
+      - name: Import knowledge models
+        uses: ./.dsw-template-ci/actions/import-km
+        with:
+          template-dir: ${{ env.TEMPLATE_DIR }}
+          base-dir: ${{ env.REPO_DIR }}
+          km-files: ${{ inputs.km-files }}
+          km-urls: ${{ inputs.km-urls }}
+          import-registry: ${{ inputs.import-registry-kms }}
+          registry-token: ${{ secrets.DSW_REGISTRY_TOKEN }}
+
+      - name: Put template into DSW
+        env:
+          TEMPLATE_COORDS: ${{ steps.package.outputs.coordinates }}
+        run: |
+          set -euo pipefail
+          dsw-tdk --no-config --no-dot-env put "$TEMPLATE_DIR" --force
+          dsw-tdk --no-config --no-dot-env list -d | tee "$RUNNER_TEMP/drafts.log"
+          if ! grep -qF -- "$TEMPLATE_COORDS" "$RUNNER_TEMP/drafts.log"; then
+            echo "::error::Draft $TEMPLATE_COORDS not found in DSW after put"
+            exit 1
+          fi
+
+      - name: Publish and export template bundle
+        id: export
+        if: inputs.release
+        uses: ./.dsw-template-ci/actions/export-template
+        with:
+          template-dir: ${{ env.TEMPLATE_DIR }}
+          package: ${{ steps.package.outputs.package }}
+          release-tag: ${{ inputs.release-tag || github.event.release.tag_name }}
+          output-dir: ${{ runner.temp }}/export
+
+      - name: Upload exported bundle
+        if: inputs.release
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-bundle${{ inputs.artifact-suffix }}
+          path: ${{ steps.export.outputs.bundle }}
+          if-no-files-found: error
+
+      - name: Attach bundle to GitHub release
+        if: inputs.release && inputs.upload-to-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
+          BUNDLE: ${{ steps.export.outputs.bundle }}
+        run: gh release upload "$TAG" "$BUNDLE" --clobber --repo "$GITHUB_REPOSITORY"
+
+      # DSW_COMPOSE_DIR is written to GITHUB_ENV by dsw-up before any container
+      # starts, so logs are collected even when dsw-up itself fails.
+      - name: Collect DSW logs
+        if: failure() && env.DSW_COMPOSE_DIR != ''
+        run: |
+          cd "$DSW_COMPOSE_DIR"
+          docker compose logs --no-color server docworker > "$RUNNER_TEMP/dsw-logs.txt" 2>&1 || true
+
+      - name: Upload DSW logs
+        if: failure() && env.DSW_COMPOSE_DIR != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsw-logs${{ inputs.artifact-suffix }}
+          path: ${{ runner.temp }}/dsw-logs.txt
+          if-no-files-found: ignore
